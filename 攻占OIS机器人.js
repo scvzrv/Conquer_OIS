@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         攻占OIS机器人
 // @namespace    scvzrv/Conquer_OIS
-// @version      6.0
+// @version      7.0
 // @description  攻占OIS机器人（持续更新多项功能）
 // @updateURL    https://raw.githubusercontent.com/scvzrv/Conquer_OIS/refs/heads/main/%E6%94%BB%E5%8D%A0OIS%E6%9C%BA%E5%99%A8%E4%BA%BA.js
 // @downloadURL  https://raw.githubusercontent.com/scvzrv/Conquer_OIS/refs/heads/main/%E6%94%BB%E5%8D%A0OIS%E6%9C%BA%E5%99%A8%E4%BA%BA.js
@@ -52,7 +52,7 @@
         { value: 'ding', label: '叮一声', times: 3 }
     ];
     const KEY = 'oisw_';
-    const SCRIPT_VERSION = '6.0';
+    const SCRIPT_VERSION = '7.0';
     const BASELINE_FMT = 1;
     function save(k, v) {
         try { localStorage.setItem(KEY + k, JSON.stringify(v)); } catch (err) {
@@ -570,6 +570,10 @@ body.appendChild(warnRow);
         }
     }
     let alertWarned = false;
+    function my网络异常发声提醒() {
+        if (!load('sound', true)) return;
+        beepOnce();
+    }
     function saveBaseline(st) {
         save('baseline', { fmt: BASELINE_FMT, total: st.total, items: st.items || [], at: Date.now() });
     }
@@ -707,6 +711,7 @@ body.appendChild(warnRow);
             lastRefreshStr = '失败：刷新流程卡住（已自动解锁）';
             lastRefreshAt = Date.now();
             showWarn('刷新流程异常卡住，已自动解锁，下一轮会重试');
+            my网络异常发声提醒();
             log('watchdog 触发：refreshing 卡住超过 2 分钟，强制解锁');
             updatePanel();
         }, 120000);
@@ -735,6 +740,7 @@ body.appendChild(warnRow);
             const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
             if (!findListRoot(doc)) {
                 showWarn('没取到工作列表（可能登录过期），本次不刷新');
+                my网络异常发声提醒();
                 lastRefreshStr = '失败：取不到列表';
                 lastRefreshAt = Date.now();
                 refreshing = false;
@@ -743,6 +749,7 @@ body.appendChild(warnRow);
             }
         } catch (err) {
             showWarn('暂时连不上服务器，本次不刷新：' + err.message);
+            my网络异常发声提醒();
             lastRefreshStr = '失败：' + err.message;
             lastRefreshAt = Date.now();
             refreshing = false;
@@ -1280,9 +1287,337 @@ body.appendChild(warnRow);
     'use strict';
     if (location.pathname.indexOf('/Portal/task/teamdtpList') !== 0) return;
     const my配置 = {
+        轮询毫秒: 10000,
+        一轮最多条: 5,
+        冻结秒: 20,
+        等弹窗毫秒: 1000,
+        等关闭毫秒: 8000,
+        条间停顿毫秒: 300,
+        提示显示毫秒: 5000,
+        音色: {
+            波形: 'sine',
+            起始频率: 390,
+            终止频率: 610,
+            时长: 0.25,
+            音量: 0.2,
+            起音: 0.008,
+            响几次: 1,
+            间隔: 0.18,
+            升调: 1,
+            第二音频率: 210,
+            第二音延迟: 0.16,
+            第二音时长: 0.22
+        }
+    };
+    const my存储键 = {
+        开关: 'oidh_auto'
+    };
+    const my冻结键 = 'oisw_freezeUntil';
+    const my看工作键 = 'oisw_sound';
+    let my忙着 = false;
+    function my取元素(my选择器, my根) { return (my根 || document).querySelector(my选择器); }
+    function my取元素们(my选择器, my根) { return Array.prototype.slice.call((my根 || document).querySelectorAll(my选择器)); }
+    function my记日志() {
+        try { console.log.apply(console, ['[自动填JobHandler]'].concat(Array.prototype.slice.call(arguments))); } catch (my错) { }
+    }
+    function my读存储(my键, my默认值) {
+        try { const my值 = localStorage.getItem(my键); return my值 === null ? my默认值 : my值; } catch (my错) { return my默认值; }
+    }
+    function my写存储(my键, my值) {
+        try { localStorage.setItem(my键, my值); } catch (my错) { my记日志('写 localStorage 失败', my键, my错); }
+    }
+    function my看工作开着() {
+        try {
+            const my值 = localStorage.getItem(my看工作键);
+            if (my值 === null) return false;
+            return JSON.parse(my值) === true;
+        } catch (my错) { return false; }
+    }
+    function my等待(my条件, my超时, my回调) {
+        const my起始时刻 = Date.now();
+        (function my轮询() {
+            let my可以 = false;
+            try { my可以 = !!my条件(); } catch (my错) { my可以 = false; }
+            if (my可以) { my回调(true); return; }
+            if (Date.now() - my起始时刻 > my超时) { my回调(false); return; }
+            setTimeout(my轮询, 120);
+        })();
+    }
+    let my音频上下文 = null;
+    function my解锁音频() {
+        try {
+            if (!my音频上下文) {
+                const my音频类 = window.AudioContext || window.webkitAudioContext;
+                if (!my音频类) return null;
+                my音频上下文 = new my音频类();
+            }
+            if (my音频上下文.state === 'suspended') my音频上下文.resume();
+            return my音频上下文;
+        } catch (my错) { return null; }
+    }
+    document.addEventListener('pointerdown', my解锁音频, { capture: true, passive: true });
+    function my响一声() {
+        try {
+            const my上下文 = my解锁音频();
+            if (!my上下文 || my上下文.state !== 'running') return;
+            const my音色 = my配置.音色;
+            const my此刻 = my上下文.currentTime;
+            const my起音 = Math.min(my音色.起音, my音色.时长 * 0.8);
+            function my发一音(my频, my扫到, my音时长, my起点) {
+                const my振荡 = my上下文.createOscillator();
+                const my音量 = my上下文.createGain();
+                my振荡.type = my音色.波形;
+                my振荡.frequency.setValueAtTime(my频, my起点);
+                if (my扫到) my振荡.frequency.exponentialRampToValueAtTime(my扫到, my起点 + my音时长);
+                my音量.gain.setValueAtTime(0.0001, my起点);
+                my音量.gain.exponentialRampToValueAtTime(my音色.音量, my起点 + my起音);
+                my音量.gain.exponentialRampToValueAtTime(0.0001, my起点 + my音时长);
+                my振荡.connect(my音量);
+                my音量.connect(my上下文.destination);
+                my振荡.start(my起点);
+                my振荡.stop(my起点 + my音时长 + 0.02);
+            }
+            for (let i = 0; i < my音色.响几次; i++) {
+                const my倍 = Math.pow(my音色.升调, i);
+                const my轮起点 = my此刻 + i * my音色.间隔;
+                my发一音(my音色.起始频率 * my倍, my音色.终止频率 ? my音色.终止频率 * my倍 : 0, my音色.时长, my轮起点);
+                if (my音色.第二音频率) {
+                    my发一音(my音色.第二音频率 * my倍, 0, my音色.第二音时长, my轮起点 + my音色.第二音延迟);
+                }
+            }
+        } catch (my错) { }
+    }
+    let my提示容器 = null;
+    function my提示(my文字) {
+        try {
+            if (!my提示容器) {
+                my提示容器 = document.createElement('div');
+                my提示容器.style.cssText = [
+                    'position:fixed', 'left:50%', 'bottom:24px', 'transform:translateX(-50%)',
+                    'zIndex:2147483001', 'display:flex', 'flexDirection:column', 'alignItems:center',
+                    'gap:6px', 'pointerEvents:none'
+                ].join(';');
+                document.body.appendChild(my提示容器);
+            }
+            const my条 = document.createElement('div');
+            my条.style.cssText = [
+                'padding:8px 18px', 'borderRadius:6px',
+                'background:rgba(0,0,0,.82)', 'color:#fff',
+                'font:14px/1.5 "Microsoft YaHei",sans-serif',
+                'boxShadow:0 3px 12px rgba(0,0,0,.3)',
+                'opacity:0', 'transition:opacity .25s'
+            ].join(';');
+            my条.textContent = my文字;
+            my提示容器.appendChild(my条);
+            setTimeout(function () { my条.style.opacity = '1'; }, 10);
+            setTimeout(function () {
+                my条.style.opacity = '0';
+                setTimeout(function () { if (my条.parentNode) my条.parentNode.removeChild(my条); }, 300);
+            }, my配置.提示显示毫秒);
+        } catch (my错) { my记日志('显示提示出错', my错); }
+    }
+    function my冻结() {
+        try { sessionStorage.setItem(my冻结键, String(Date.now() + my配置.冻结秒 * 1000)); } catch (my错) { }
+    }
+    function my解冻() {
+        try { sessionStorage.removeItem(my冻结键); } catch (my错) { }
+    }
+    function my读我自己() {
+        const my工号框 = my取元素('input[name=glo_curr_staffid]');
+        const my简称框 = my取元素('input[name=glo_curr_short_name]');
+        return {
+            工号: my工号框 ? String(my工号框.value || '').trim() : '',
+            简称: my简称框 ? String(my简称框.value || '').trim() : ''
+        };
+    }
+    function my找空的() {
+        const my结果 = [];
+        my取元素们('tr.team_row').forEach(function (my行) {
+            const my值 = String(my行.getAttribute('attr-jobhandler') || '').trim();
+            if (my值 && my值 !== '0') return;
+            const my格子 = my行.querySelector('td.est_td[attr-type=job_handler]');
+            if (!my格子) return;
+            my结果.push({ 行: my行, 格子: my格子, 编号: String(my行.getAttribute('attr-id') || '') });
+        });
+        return my结果;
+    }
+    function my弹窗已开() {
+        const my弹窗 = my取元素('#myEstModal');
+        if (!my弹窗) return false;
+        if (my弹窗.classList.contains('in')) return true;
+        const my显示 = my弹窗.style.display;
+        return !!my显示 && my显示 !== 'none';
+    }
+    function my关弹窗() {
+        try {
+            const my弹窗 = my取元素('#myEstModal');
+            if (!my弹窗 || !my弹窗已开()) return;
+            const my关闭钮 = my弹窗.querySelector('.close');
+            if (my关闭钮) { my关闭钮.click(); return; }
+            if (window.jQuery) { window.jQuery(my弹窗).modal('hide'); return; }
+            my弹窗.style.display = 'none';
+        } catch (my错) { my记日志('关弹窗时出错', my错); }
+    }
+    function my填自己(my工号, my简称) {
+        const my弹窗 = my取元素('#myEstModal');
+        if (!my弹窗) return false;
+        const my下拉 = my弹窗.querySelector('select[name=job_handler]');
+        if (!my下拉) return false;
+        for (let i = 0; i < my下拉.options.length; i++) {
+            if (my下拉.options[i].value === my工号) { my下拉.options[i].selected = true; }
+        }
+        try { my下拉.dispatchEvent(new Event('change', { bubbles: true })); } catch (my错) { }
+        const my名框 = my弹窗.querySelector('input[name=job_handler_name]');
+        if (my名框 && String(my名框.value || '').trim() !== my简称) my名框.value = my简称;
+        return true;
+    }
+    function my处理一条(my项, my我, my完成) {
+        if (!document.hasFocus()) my冻结();
+        try {
+            my项.格子.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }));
+        } catch (my错) {
+            my记日志('双击失败', my项.编号, my错);
+            my完成();
+            return;
+        }
+        setTimeout(function () {
+            try {
+                const my弹窗 = my取元素('#myEstModal');
+                const my编号框 = my弹窗 ? my弹窗.querySelector('input[name=id]') : null;
+                if (!my编号框 || String(my编号框.value) !== my项.编号) { my关弹窗(); my完成(); return; }
+                const my保存钮 = my弹窗.querySelector('.JS_est_save');
+                if (!my保存钮) { my关弹窗(); my完成(); return; }
+                if (my保存钮.disabled) { my关弹窗(); my完成(); return; }
+                if (!my填自己(my我.工号, my我.简称)) { my关弹窗(); my完成(); return; }
+                my记日志('填 Job Handler：' + my项.编号 + ' → ' + my我.简称);
+                my保存钮.click();
+                my等待(function () { return !my弹窗已开(); }, my配置.等关闭毫秒, function () {
+                    my关弹窗();
+                    my完成(true);
+                });
+            } catch (my错) {
+                my记日志('处理 ' + my项.编号 + ' 时出错', my错);
+                my关弹窗();
+                my完成();
+            }
+        }, my配置.等弹窗毫秒);
+    }
+    function my跑一轮(my是自动) {
+        if (my忙着) return;
+        const my我 = my读我自己();
+        if (!my我.工号) { my记日志('读不到登录者的工号，这一轮算了'); return; }
+        const my空们 = my找空的().slice(0, my配置.一轮最多条);
+        if (my空们.length === 0) return;
+        my忙着 = true;
+        let my序号 = 0;
+        (function my下一条() {
+            if (my序号 >= my空们.length) { my忙着 = false; my解冻(); return; }
+            const my项 = my空们[my序号];
+            my序号++;
+            if (!my项.行.isConnected) { setTimeout(my下一条, my配置.条间停顿毫秒); return; }
+            my处理一条(my项, my我, function (my成功) {
+                if (my成功) {
+                    my提示('✓ 已填 Job Handler：' + my项.编号 + ' → ' + my我.简称);
+                    if (my是自动) my响一声();
+                }
+                if (my是自动 && document.hasFocus()) {
+                    my忙着 = false;
+                    my解冻();
+                    my记日志('切回前台，本条处理完就停');
+                    return;
+                }
+                setTimeout(my下一条, my配置.条间停顿毫秒);
+            });
+        })();
+    }
+    function my造元素(my标签, my样式, my文字) {
+        const my节点 = document.createElement(my标签);
+        if (my样式) { for (const my样式名 in my样式) my节点.style[my样式名] = my样式[my样式名]; }
+        if (my文字 != null) my节点.textContent = my文字;
+        return my节点;
+    }
+    function my造按钮(my按钮字, my底色, my点击时) {
+        const my按钮 = my造元素('button', {
+            width: '100%', padding: '5px 10px', marginTop: '5px', cursor: 'pointer',
+            border: '1px solid ' + my底色, borderRadius: '6px',
+            background: my底色, color: '#fff', font: '13px/1.4 "Microsoft YaHei", sans-serif'
+        }, my按钮字);
+        my按钮.type = 'button';
+        my按钮.addEventListener('click', my点击时);
+        return my按钮;
+    }
+    function my开着() { return my读存储(my存储键.开关, '0') === '1'; }
+    let my面板 = null;
+    function my建面板() {
+        const my面板盒 = my造元素('div', {
+            position: 'fixed', right: '16px', bottom: '16px',
+            zIndex: '2147483000', width: '190px', background: '#ededed', color: '#000000',
+            border: '1px solid #c9d1d9', borderRadius: '8px',
+            boxShadow: '0 4px 16px rgba(0,0,0,.2)',
+            font: '13px/1.7 "Microsoft YaHei", sans-serif', userSelect: 'none',
+            padding: '8px 10px'
+        });
+        my面板盒.appendChild(my造元素('div', {
+            background: '#1a73e8', color: '#fff', margin: '-8px -10px 6px',
+            padding: '4px 10px', fontWeight: 'bold'
+        }, '自动填 Job Handler'));
+        const my开关钮 = my造按钮('', '#1a73e8', function () {
+            const my新值 = my开着() ? '0' : '1';
+            my写存储(my存储键.开关, my新值);
+            my刷新开关钮();
+            my记日志('自动填写：' + (my新值 === '1' ? '开' : '关'));
+        });
+        const my一键钮 = my造按钮('一键填写', '#0f9d58', function () { my跑一轮(false); });
+        my面板盒.appendChild(my开关钮);
+        my面板盒.appendChild(my一键钮);
+        function my刷新开关钮() {
+            const my开 = my开着();
+            my开关钮.textContent = '自动填写：' + (my开 ? '开' : '关');
+            my开关钮.style.background = my开 ? '#1a73e8' : '#9e9e9e';
+            my开关钮.style.borderColor = my开 ? '#1a73e8' : '#9e9e9e';
+        }
+        my刷新开关钮();
+        return { 面板盒: my面板盒, 刷新开关钮: my刷新开关钮 };
+    }
+    function my挂快捷键() {
+        document.addEventListener('keydown', function (my按键事件) {
+            if (!my按键事件.ctrlKey || !my按键事件.altKey) return;
+            if (my按键事件.code !== 'KeyJ') return;
+            const my焦点元素 = my按键事件.target;
+            const my标签名 = my焦点元素 ? my焦点元素.tagName : '';
+            if (my标签名 === 'INPUT' || my标签名 === 'SELECT' || my标签名 === 'TEXTAREA') return;
+            my按键事件.preventDefault();
+            my跑一轮(false);
+        }, true);
+    }
+    function my启动() {
+        my面板 = my建面板();
+        document.body.appendChild(my面板.面板盒);
+        my挂快捷键();
+        setInterval(function () {
+            if (!my开着()) return;
+            if (!my看工作开着()) return;
+            if (document.hasFocus()) return;
+            my跑一轮(true);
+        }, my配置.轮询毫秒);
+        my记日志('已启动', { 自动填写: my开着() ? '开' : '关', 看工作: my看工作开着() ? '开' : '关', 一轮最多: my配置.一轮最多条, 冻结秒: my配置.冻结秒 });
+    }
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', my启动);
+    } else {
+        my启动();
+    }
+})();
+(function () {
+    'use strict';
+    if (location.pathname.indexOf('/Portal/task/teamdtpList') !== 0) return;
+    const my配置 = {
         高亮颜色: 'rgb(216, 236, 245)',
         提前小时: 1,
         封顶时刻: '23:59',
+        上班开始分钟: 7 * 60,
+        最大工时分钟: 12 * 60,
+        跨天判断点分钟: 30,
         等弹窗毫秒: 1000,
         等关闭毫秒: 8000,
         冻结秒: 20,
@@ -1338,6 +1673,55 @@ body.appendChild(warnRow);
         }
         return null;
     }
+    function my解析时长(my文本) {
+        const my配 = /^(\d+(?:\.\d+)?)\s*(mins?|hrs?)$/i.exec(String(my文本 || '').trim());
+        if (!my配) return null;
+        const my数 = Number(my配[1]);
+        if (!isFinite(my数) || my数 <= 0) return null;
+        return Math.round(my数 * (/^hr/i.test(my配[2]) ? 60 : 1));
+    }
+    function my格式化时长(my分) {
+        if (my分 < 60) return my分 + ' mins';
+        if (my分 === 60) return '1 hr';
+        const my时 = my分 / 60;
+        return (Number.isInteger(my时) ? my时 : my时.toFixed(1)) + ' hrs';
+    }
+    function my时刻文本(my总分钟) {
+        return my补零(Math.floor(my总分钟 / 60)) + ':' + my补零(my总分钟 % 60);
+    }
+    function my算上班间隔(my现在, my目标日文本, my目标分) {
+        const my今天 = my取日期文本(my现在);
+        if (my目标日文本 < my今天) return 0;
+        const my现在分 = my现在.getHours() * 60 + my现在.getMinutes();
+        if (my目标日文本 === my今天) return Math.max(0, my目标分 - my现在分);
+        let my总 = 24 * 60 - my现在分;
+        const my日 = new Date(my现在.getFullYear(), my现在.getMonth(), my现在.getDate());
+        my日.setDate(my日.getDate() + 1);
+        while (my取日期文本(my日) < my目标日文本) {
+            my总 += 24 * 60 - my配置.上班开始分钟;
+            my日.setDate(my日.getDate() + 1);
+        }
+        my总 += Math.max(0, Math.min(my目标分, 24 * 60) - my配置.上班开始分钟);
+        return my总;
+    }
+    function my算工时(my弹窗, my行) {
+        const my日期框 = my弹窗.querySelector('input[name=reply_time]');
+        const my时间框 = my弹窗.querySelector('input[name=reply_time_min]');
+        const my日期值 = my日期框 ? String(my日期框.value || '').trim() : '';
+        const my时间值 = my时间框 ? String(my时间框.value || '').trim() : '';
+        const my是1Today = String(my行.getAttribute('attr-taskcate') || '').trim() === '1';
+        const my默认 = my是1Today ? '20 mins' : '30 mins';
+        const my配 = /^(\d{1,2})[:：](\d{2})$/.exec(my时间值);
+        if (!my配 || Number(my配[1]) > 23 || Number(my配[2]) > 59) return my默认;
+        const my现在 = new Date();
+        const my间隔 = my算上班间隔(my现在, my日期值 || my取日期文本(my现在),
+            Number(my配[1]) * 60 + Number(my配[2]));
+        if (my间隔 <= 0) return my默认;
+        const my档 = my间隔 >= 60 ? 30 : 15;
+        const my分 = Math.floor(my间隔 / my档) * my档;
+        if (my分 <= 0) return my默认;
+        return my格式化时长(Math.min(my分, my配置.最大工时分钟));
+    }
     function my算回复时间() {
         const my现在 = new Date();
         const my目标 = new Date(my现在.getTime() + my配置.提前小时 * 3600 * 1000);
@@ -1357,6 +1741,13 @@ body.appendChild(warnRow);
             my时刻 = my配置.封顶时刻;
         }
         return { 日期: my日期, 时间: my时刻 };
+    }
+    function my算顺延时间() {
+        const my现在 = new Date();
+        const my总分钟 = my现在.getHours() * 60 + my现在.getMinutes() + 30;
+        const my向上 = Math.ceil(my总分钟 / 15) * 15;
+        if (my向上 >= 24 * 60) return my配置.封顶时刻;
+        return my补零(Math.floor(my向上 / 60)) + ':' + my补零(my向上 % 60);
     }
     function my弹窗已开() {
         const my弹窗 = my取元素('#myEstModal');
@@ -1380,17 +1771,29 @@ body.appendChild(warnRow);
         if (!my弹窗) return;
         const my框 = my弹窗.querySelector('input[name=est_man_min]');
         const my原值 = String(my行.getAttribute('attr-estmanmin') || '').trim();
-        if (my框) my框.value = my原值 || '30 mins';
-        const my选下拉 = function (my选择器, my值) {
-            const my下拉 = my弹窗.querySelector(my选择器);
-            if (!my下拉) return;
-            for (let i = 0; i < my下拉.options.length; i++) {
-                if (my下拉.options[i].value === my值) { my下拉.options[i].selected = true; return; }
+        if (my框) my框.value = my原值 || my算工时(my弹窗, my行);
+        const my工时 = my框 ? String(my框.value || '').trim() : '';
+        const my部件 = my框 && window.jQuery ? window.jQuery(my框).data('ui-autocomplete') : null;
+        if (my工时 && my部件 && typeof my部件.options.select === 'function') {
+            let my项 = null;
+            try {
+                const my请求 = new XMLHttpRequest();
+                my请求.open('GET', '/Portal/search/getoptionlist?type=estmanmin&term=' + encodeURIComponent(my工时), false);
+                my请求.send(null);
+                if (my请求.status === 200) {
+                    const my列表 = JSON.parse(my请求.responseText);
+                    for (let i = 0; i < my列表.length; i++) {
+                        if (my列表[i].value === my工时 || my列表[i].label === my工时) { my项 = my列表[i]; break; }
+                    }
+                }
+            } catch (my错) { my记日志('查工时联动失败', my错); }
+            if (my项 && my项.data) {
+                my部件.options.select.call(my框, {}, { item: my项 });
+                my记日志('已触发工时联动：' + my工时 + ' → Sub-Cate=' + my项.data.est_sub_cate_id);
+            } else {
+                my记日志('工时联动没找到对应项：' + my工时);
             }
-            if (my下拉.options.length) my下拉.selectedIndex = 0;
-        };
-        my选下拉('select[name=est_sub_cate]', String(my行.getAttribute('attr-estsubcate') || ''));
-        my选下拉('select[name=job_handler_group]', String(my行.getAttribute('attr-jobhandlergroup') || ''));
+        }
     }
     function my填自己(my工号, my简称) {
         const my弹窗 = my取元素('#myEstModal');
@@ -1414,14 +1817,62 @@ body.appendChild(warnRow);
         const my时间框 = my弹窗.querySelector('input[name=reply_time_min]');
         const my日期值 = my日期框 ? String(my日期框.value || '').trim() : '';
         const my时间值 = my时间框 ? String(my时间框.value || '').trim() : '';
-        if (my日期值 || my时间值) {
+        const my现在 = new Date();
+        const my今天 = my取日期文本(my现在);
+        if (my时间值) {
+            const my配 = /^(\d{1,2})[:：](\d{2})$/.exec(my时间值);
+            const my合法 = !!my配 && Number(my配[1]) <= 23 && Number(my配[2]) <= 59;
+            const my目标分 = my合法 ? Number(my配[1]) * 60 + Number(my配[2]) : -1;
+            const my目标日 = my日期值 || my今天;
+            const my当前分钟 = my现在.getHours() * 60 + my现在.getMinutes();
+            const my过期 = my合法 && (my目标日 < my今天
+                || (my目标日 === my今天 && my目标分 <= my当前分钟));
+            if (my过期 && my时间框) {
+                const my顺延 = my算顺延时间();
+                if (my日期框) my日期框.value = my今天;
+                my时间框.value = my顺延;
+                my记日志('Reply Time ' + my日期值 + ' ' + my时间值 + ' 已过，顺延成 ' + my今天 + ' ' + my顺延);
+                return;
+            }
             my记日志('Reply Time 页面已经填了，原样保留：' + my日期值 + ' ' + my时间值);
             return;
         }
-        const my算出 = my算回复时间();
-        if (my日期框) my日期框.value = my算出.日期;
-        if (my时间框) my时间框.value = my算出.时间;
-        my记日志('Reply Time 本来是空的，写成 ' + my算出.日期 + ' ' + my算出.时间);
+        const my工时框 = my弹窗.querySelector('input[name=est_man_min]');
+        const myD = my解析时长(my工时框 ? my工时框.value : '');
+        if (myD === null) {
+            const my算出 = my算回复时间();
+            if (my日期框) my日期框.value = my算出.日期;
+            if (my时间框) my时间框.value = my算出.时间;
+            my记日志('Est. Man Min 读不懂，按旧算法写 ' + my算出.日期 + ' ' + my算出.时间);
+            return;
+        }
+        const my当前分钟 = my现在.getHours() * 60 + my现在.getMinutes();
+        const myT0 = my当前分钟 + myD;
+        const my档 = myD >= 60 ? 30 : 15;
+        const my判断点 = 24 * 60 + my配置.跨天判断点分钟;
+        if (myT0 <= my判断点) {
+            if (my日期框) my日期框.value = my今天;
+            let my写入;
+            if (myT0 < 24 * 60) {
+                const my向上 = Math.ceil(myT0 / my档) * my档;
+                my写入 = my向上 >= 24 * 60 ? my配置.封顶时刻 : my时刻文本(my向上);
+            } else {
+                my写入 = my配置.封顶时刻;
+            }
+            if (my时间框) my时间框.value = my写入;
+            my记日志('Reply Time 本来是空的，写成 ' + my今天 + ' ' + my写入);
+            return;
+        }
+        const my今天剩 = 24 * 60 - my当前分钟;
+        const my次日分 = my配置.上班开始分钟 + (myD - my今天剩);
+        const my向上 = Math.ceil(my次日分 / my档) * my档;
+        const my次日 = new Date(my现在.getFullYear(), my现在.getMonth(), my现在.getDate());
+        my次日.setDate(my次日.getDate() + 1);
+        const my次日文本 = my取日期文本(my次日);
+        const my时刻 = my向上 >= 24 * 60 ? my配置.封顶时刻 : my时刻文本(my向上);
+        if (my日期框) my日期框.value = my次日文本;
+        if (my时间框) my时间框.value = my时刻;
+        my记日志('算出来超过次日 00:30，拆算后写成 ' + my次日文本 + ' ' + my时刻);
     }
     function my等待(my条件, my超时, my回调) {
         const my起始时刻 = Date.now();
@@ -1930,6 +2381,15 @@ body.appendChild(warnRow);
         if (my标签 === 'INPUT' || my标签 === 'SELECT' || my标签 === 'TEXTAREA') return;
         my按键事件.preventDefault();
         if (my忙着) { my记日志('上一次还没走完，先等等'); return; }
+        const my上传弹窗 = document.querySelector('#myUploadModal');
+        const my上传钮 = my上传弹窗 ? my上传弹窗.querySelector('input.JS_upload_btn') : null;
+        if (my上传弹窗 && my上传钮
+            && (my上传弹窗.classList.contains('in') || my上传弹窗.style.display === 'block')) {
+            my上传钮.click();
+            my提示('已点击 Upload');
+            my记日志('上传弹窗已开，点了 Upload');
+            return;
+        }
         const my行框们 = document.querySelectorAll('input.file_sets_id[type="checkbox"]');
         const my全选框 = document.querySelector('input.JS_selected_all[attr-item="file_sets_id"]');
         if (!my行框们.length || !my全选框) {
@@ -1959,4 +2419,171 @@ body.appendChild(warnRow);
         my记日志('已点 End and Upload，停在上传弹窗，等人工拉 PDF 进去');
     }, true);
     my记日志('已启动：在这页按 Ctrl+Alt+A');
+})();
+(function () {
+    'use strict';
+    if (location.pathname.indexOf('/Portal/task/teamdtpList') !== 0) return;
+    const my配置 = {
+        高亮颜色: 'rgb(216, 236, 245)',
+        提示毫秒: 5000,
+        显示延时毫秒: 500
+    };
+    function my记日志() {
+        try { console.log('[模块9]', Array.prototype.slice.call(arguments).join(' ')); } catch (my错) { }
+    }
+    let my提示容器 = null;
+    function my提示(my文字) {
+        try {
+            if (!my提示容器) {
+                my提示容器 = document.createElement('div');
+                my提示容器.style.cssText = [
+                    'position:fixed', 'left:50%', 'bottom:24px', 'transform:translateX(-50%)',
+                    'zIndex:2147483001', 'display:flex', 'flexDirection:column', 'alignItems:center',
+                    'gap:6px', 'pointerEvents:none'
+                ].join(';');
+                document.body.appendChild(my提示容器);
+            }
+            const my条 = document.createElement('div');
+            my条.style.cssText = [
+                'padding:8px 18px', 'borderRadius:6px',
+                'background:rgba(0,0,0,.82)', 'color:#fff',
+                'font:14px/1.5 "Microsoft YaHei",sans-serif',
+                'boxShadow:0 3px 12px rgba(0,0,0,.3)',
+                'opacity:0', 'transition:opacity .25s'
+            ].join(';');
+            my条.textContent = my文字;
+            my提示容器.appendChild(my条);
+            setTimeout(function () { my条.style.opacity = '1'; }, 10);
+            setTimeout(function () {
+                my条.style.opacity = '0';
+                setTimeout(function () { if (my条.parentNode) my条.parentNode.removeChild(my条); }, 300);
+            }, my配置.提示毫秒);
+        } catch (my错) { my记日志('显示提示出错', my错); }
+    }
+    function my读行信息(my行) {
+        if (!my行) return null;
+        const my格们 = my行.querySelectorAll('td');
+        const my任务号 = String(my行.getAttribute('attr-taskno') || '').trim();
+        const my组别格 = my格们[2];
+        const my组别 = my组别格 ? String(my组别格.textContent || '').replace(/\s+/g, ' ').trim() : '';
+        const my工作名 = String(my行.getAttribute('attr-jobname') || '').trim();
+        if (!my任务号 && !my工作名) return null;
+        return my任务号 + '\n' + my组别 + '\n' + my工作名 + '\n';
+    }
+    async function my写剪贴板(my文本) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            try {
+                await navigator.clipboard.writeText(my文本);
+                return true;
+            } catch (my错) { my记日志('clipboard API 失败，降级 execCommand', my错); }
+        }
+        try {
+            const my临 = document.createElement('textarea');
+            my临.value = my文本;
+            my临.style.cssText = 'position:fixed;left:-9999px;top:0';
+            document.body.appendChild(my临);
+            my临.focus();
+            my临.select();
+            const my成 = document.execCommand('copy');
+            document.body.removeChild(my临);
+            return !!my成;
+        } catch (my错) {
+            my记日志('execCommand 也失败', my错);
+            return false;
+        }
+    }
+    function my执行复制(my行, my来源) {
+        const my文本 = my读行信息(my行);
+        if (!my文本) { my记日志(my来源 + '：这一行没有可复制的三列'); return; }
+        my写剪贴板(my文本).then(function (my成) {
+            if (my成) {
+                my提示('已复制分配信息');
+                my记日志(my来源 + '：已复制 ' + my文本.replace(/\n/g, ' | '));
+            } else {
+                my提示('复制失败，看 F12 日志');
+                my记日志(my来源 + '：复制失败');
+            }
+        });
+    }
+    const my按钮 = document.createElement('button');
+    my按钮.textContent = '复制分配信息';
+    my按钮.style.cssText = [
+        'position:fixed', 'display:none', 'zIndex:2147483002',
+        'padding:5px 10px', 'border:none', 'borderRadius:4px',
+        'background:#337ab7', 'color:#fff',
+        'font:12px/1.4 "Microsoft YaHei",sans-serif',
+        'cursor:pointer', 'boxShadow:0 2px 8px rgba(0,0,0,.3)'
+    ].join(';');
+    document.body.appendChild(my按钮);
+    let my当前行 = null;
+    let my显示定时器 = null;
+    let my鼠标X = 0;
+    let my鼠标Y = 0;
+    document.addEventListener('mousemove', function (my事件) {
+        my鼠标X = my事件.clientX;
+        my鼠标Y = my事件.clientY;
+    }, true);
+    function my贴到行左下角(my行) {
+        if (!my行) return;
+        const my矩 = my行.getBoundingClientRect();
+        my按钮.style.display = 'block';
+        my按钮.style.left = my矩.left + 'px';
+        my按钮.style.top = (my矩.bottom - my按钮.offsetHeight) + 'px';
+    }
+    window.addEventListener('scroll', function () {
+        if (my按钮.style.display !== 'block') return;
+        my按钮.style.display = 'none';
+        const my下 = document.elementFromPoint(my鼠标X, my鼠标Y);
+        my按钮.style.display = 'block';
+        const my行 = my下 && my下.closest ? my下.closest('tr.team_row') : null;
+        if (!my行) {
+            my当前行 = null;
+            my按钮.style.display = 'none';
+            return;
+        }
+        my当前行 = my行;
+        my贴到行左下角(my行);
+    }, true);
+    my按钮.addEventListener('click', function (my事件) {
+        my事件.stopPropagation();
+        my执行复制(my当前行, '按钮');
+    });
+    document.addEventListener('mouseover', function (my事件) {
+        if (my按钮.contains(my事件.target)) return;
+        const my行 = my事件.target.closest ? my事件.target.closest('tr.team_row') : null;
+        if (!my行) {
+            if (my显示定时器) { clearTimeout(my显示定时器); my显示定时器 = null; }
+            my当前行 = null;
+            my按钮.style.display = 'none';
+            return;
+        }
+        if (my行 === my当前行) return;
+        if (my显示定时器) { clearTimeout(my显示定时器); my显示定时器 = null; }
+        my当前行 = my行;
+        my鼠标X = my事件.clientX;
+        my鼠标Y = my事件.clientY;
+        my显示定时器 = setTimeout(function () {
+            if (my当前行 !== my行) return;
+            my显示定时器 = null;
+            my贴到行左下角(my行);
+        }, my配置.显示延时毫秒);
+    });
+    document.addEventListener('keydown', function (my事件) {
+        if (!my事件.ctrlKey || !my事件.altKey) return;
+        if (my事件.code !== 'KeyC' && String(my事件.key || '').toLowerCase() !== 'c') return;
+        let my行 = my当前行;
+        if (!my行 || !my行.isConnected) {
+            const my行们 = document.querySelectorAll('tr.team_row');
+            for (let i = 0; i < my行们.length; i++) {
+                if (my行们[i].style && my行们[i].style.backgroundColor === my配置.高亮颜色) {
+                    my行 = my行们[i];
+                    break;
+                }
+            }
+        }
+        if (!my行) { my记日志('Ctrl+Alt+C：没有当前行'); return; }
+        my事件.preventDefault();
+        my执行复制(my行, '快捷键');
+    });
+    my记日志('模块9 已启动');
 })();
