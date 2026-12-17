@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         攻占OIS机器人
 // @namespace    scvzrv/Conquer_OIS
-// @version      7.0
+// @version      7.1
 // @description  攻占OIS机器人（持续更新多项功能）
 // @updateURL    https://raw.githubusercontent.com/scvzrv/Conquer_OIS/refs/heads/main/%E6%94%BB%E5%8D%A0OIS%E6%9C%BA%E5%99%A8%E4%BA%BA.js
 // @downloadURL  https://raw.githubusercontent.com/scvzrv/Conquer_OIS/refs/heads/main/%E6%94%BB%E5%8D%A0OIS%E6%9C%BA%E5%99%A8%E4%BA%BA.js
@@ -52,7 +52,7 @@
         { value: 'ding', label: '叮一声', times: 3 }
     ];
     const KEY = 'oisw_';
-    const SCRIPT_VERSION = '7.0';
+    const SCRIPT_VERSION = '7.1';
     const BASELINE_FMT = 1;
     function save(k, v) {
         try { localStorage.setItem(KEY + k, JSON.stringify(v)); } catch (err) {
@@ -675,18 +675,13 @@ body.appendChild(warnRow);
     let refreshing = false;
     let refreshWatchdog = null;
     (function restoreRefreshState() {
-        let at = 0, str = null;
+        let str = null;
         try {
-            at = Number(localStorage.getItem(KEY + 'nextRefreshAt'));
             str = localStorage.getItem(KEY + 'lastRefreshStr');
         } catch (err) {
-            log('localStorage 不可用，倒计时不能跨重载延续：' + err.message);
+            log('localStorage 不可用，读不到上次刷新时间：' + err.message);
         }
-        if (at && at > Date.now()) {
-            lastRefreshAt = at - getIntervalSec() * 1000;
-        } else if (at) {
-            lastRefreshAt = Date.now();
-        }
+        lastRefreshAt = Date.now();
         if (str) lastRefreshStr = str;
     })();
     function applyNewState(st) {
